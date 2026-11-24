@@ -5,6 +5,7 @@ All notable changes to ALICE-Codec will be documented in this file.
 ## [Unreleased]
 
 ### Changed
+- workflow (fuzz.yml / security-audit.yml): concurrency の group を event で分ける 手動の run (workflow_dispatch) は自分の run id の group を持ち、ほかの event の run を cancel せず、cancel もされない main の run は commit ごとの group で cancel しない (cancel-in-progress は main 以外だけ)
 - 依存: alice-db 0.7 (展開は上限付きだけ、blob の圧縮値に元の長さを記録、config は `#[non_exhaustive]`) この crate は config を組み立てないので code の変更なし
 
 ### Security
