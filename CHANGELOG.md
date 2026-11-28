@@ -5,6 +5,9 @@ All notable changes to ALICE-Codec will be documented in this file.
 ## [Unreleased]
 
 ### Changed
+- `pyo3` / `numpy` を 0.23 から 0.30 に上げた (Python 3.9〜3.15、0.23 は 3.13 まで) binding は `py.allow_threads` を `py.detach` に (名前の変更だけ)、安全になった `frame.dims()` の `unsafe` を外した これで dispatch 専用の package integrity (`cargo check --all-features`) も runner の Python 3.14 で build できる
+- `FrameDecoder.decode` は呼ぶたびに decoder を作り直さず、保持している decoder を使う (decoder は状態を持たないので結果は同じ)
+- CI: `python` job (runner の python3 で `python` feature の clippy と、拡張を debug で build して import する試験、numpy は venv) これまで `python` feature は CI で build されていなかった
 - 依存: alice-db 0.7 (展開は上限付きだけ、blob の圧縮値に元の長さを記録、config は `#[non_exhaustive]`) この crate は config を組み立てないので code の変更なし
 
 ### Security
@@ -21,6 +24,7 @@ All notable changes to ALICE-Codec will be documented in this file.
 - CI: test と clippy に `std,ml,db,crypto,cache` の段を足し、feature の組合せの検査から ml / db / crypto / cache を外さない (以前は 4 つの bridge を build する job が無かった) `scripts/preflight.sh` を workflow から作り直した
 
 ### Added
+- 試験 `scripts/test_python_bindings.py`: 登録した名前の export、RGB → YCoCg-R を Malvar の lifting (script に書き下す) と比べ逆変換が厳密に戻ること、encoder / decoder の往復、GIL を外す関数を 8 thread から同時に呼んでも単独の結果と一致することを確かめる 6 本 (試験 0 本は失敗) `src/python.rs` の pyclass 3 型に `align_of <= 16` の compile 時 assert、raw pointer を thread に渡す `SendPtr` / `SendPtrI16` の SAFETY に、有効である理由と書き手が居ない理由を書いた
 - `appearance` module: 描画を手本と比べる指標 `linear_from_srgb8` (IEC 61966-2-1) / `lab_from_linear_srgb` (CIELAB、D65 の白は行列による (1, 1, 1) の像) / `delta_e2000` と `delta_e_stats` (平均・nearest rank の 95 パーセンタイル・最大) / `radial_power_spectrum` (平均を引いた画像の power を整数半径の環に集める、半径 min(w, h)/2 まで) / `wasserstein1` (経験分布関数で比べる、件数が違ってよい) / `normal_angle_stats` / `dominant_period` (x 方向) 超越関数はすべて `alice-det-math` を通すので、どの platform でも同じ bit になる 測れない入力 (長さの不一致・比べる物が無い・非有限・長さ 0 の法線・平坦な画像) は数値でなく `Err` を返す oracle は `tests/appearance_oracle.rs`: Sharma ら 2005 の Table 1 (34 組、5e-5 以内、対称)、sRGB の変換 256 値、CIELAB の白・灰・赤、Parseval と cosine ごとに 1 つの環、W1 の閉形式、法線の角度、縞の周期 2-16 `examples/appearance.rs` が生成した 2 つの模様で各指標を示す
 - `CodecError::InvalidInput`: `appearance` の指標に測れない入力を渡した時の error
 

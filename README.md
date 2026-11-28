@@ -390,7 +390,7 @@ rle_bytes = alice_codec.rle_encode_numpy(mask)
 
 | Layer | Technique | Effect |
 |-------|-----------|--------|
-| L1 | GIL Release (`py.allow_threads`) | Parallel computation |
+| L1 | GIL Release (`py.detach`) | Parallel computation |
 | L2 | Zero-Copy NumPy (`as_slice`/`into_pyarray`) | No memcpy |
 | L3 | Batch API (whole-frame ops) | FFI amortization |
 | L4 | Rust backend (segment, wavelet, rANS) | Hardware-speed |

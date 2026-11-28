@@ -4,7 +4,7 @@
 //!
 //! | Layer | Technique | Effect |
 //! |-------|-----------|--------|
-//! | L1 | GIL Release (`py.allow_threads`) | Parallel computation |
+//! | L1 | GIL Release (`py.detach`) | Parallel computation |
 //! | L2 | Zero-Copy NumPy (as_slice/into_pyarray) | No memcpy |
 //! | L3 | Batch API (whole-frame ops) | FFI amortization |
 //! | L4 | Rust backend (segment, wavelet, rANS) | Hardware-speed |
@@ -24,9 +24,16 @@ use crate::segment::{
 
 /// Wrapper for raw pointer that implements Send (for GIL release)
 struct SendPtr(*const u8, usize);
-// SAFETY: The raw pointer is derived from a NumPy array that is kept alive by Python's GC.
-// The pointer is only used within py.allow_threads() while the GIL is released, and the
-// NumPy array reference guarantees validity for the duration.
+// SAFETY: every SendPtr is made from `PyReadonlyArray::as_slice()` of a C-contiguous array, and is read only
+// inside the `py.detach()` closure of the same function.
+// - valid: the `PyReadonlyArray` (a shared numpy borrow that holds a reference to the array) lives until the
+//   function returns, which is after `detach` returns, so the buffer is neither freed nor reallocated while the
+//   closure reads it, and the length is the slice's own;
+// - unaliased by writers: while that shared borrow is held, numpy's borrow checker refuses any
+//   `PyReadwriteArray` of the same array, so no Rust code writes the buffer during the closure. Python code
+//   writing the same array from another thread during the call is outside this guarantee, the same contract
+//   numpy's own GIL-releasing operations have;
+// - the closure only reads through the pointer (`as_slice` gives `&[u8]`).
 unsafe impl Send for SendPtr {}
 impl SendPtr {
     #[inline]
@@ -36,7 +43,7 @@ impl SendPtr {
     /// # Safety
     ///
     /// Caller guarantees pointer is valid and the len matches the original slice.
-    /// Used only inside `py.allow_threads()` with data from a live NumPy array.
+    /// Used only inside `py.detach()` with data from a live NumPy array.
     #[inline]
     unsafe fn as_slice(&self) -> &[u8] {
         std::slice::from_raw_parts(self.0, self.1)
@@ -44,7 +51,8 @@ impl SendPtr {
 }
 
 struct SendPtrI16(*const i16, usize);
-// SAFETY: Same rationale as SendPtr — derived from NumPy i16 array kept alive by Python GC.
+// SAFETY: as for SendPtr: made from `PyReadonlyArray::as_slice()` of a C-contiguous i16 array whose shared
+// borrow outlives the `py.detach()` closure, read only, and no `PyReadwriteArray` of it can exist meanwhile.
 unsafe impl Send for SendPtrI16 {}
 impl SendPtrI16 {
     #[inline]
@@ -105,7 +113,7 @@ fn segment_motion_numpy<'py>(
     let curr_send = SendPtr::new(curr_slice.as_ptr(), curr_slice.len());
     let ref_send = SendPtr::new(ref_slice.as_ptr(), ref_slice.len());
 
-    let result = py.allow_threads(move || {
+    let result = py.detach(move || {
         // SAFETY: Pointers derived from C-contiguous NumPy arrays verified above.
         // Arrays are kept alive by Python GC; GIL release does not deallocate them.
         let curr = unsafe { curr_send.as_slice() };
@@ -169,7 +177,7 @@ fn segment_chroma_numpy<'py>(
     let co_send = SendPtrI16::new(co_slice.as_ptr(), co_slice.len());
     let cg_send = SendPtrI16::new(cg_slice.as_ptr(), cg_slice.len());
 
-    let result = py.allow_threads(move || {
+    let result = py.detach(move || {
         // SAFETY: Pointers derived from C-contiguous NumPy i16 arrays verified above.
         // Python GC keeps arrays alive during GIL release.
         let y = unsafe { y_send.as_slice() };
@@ -240,7 +248,7 @@ fn paste_bbox_numpy(
     }
     // SAFETY: frame is a valid PyArray2 bound to the Python interpreter.
     // dims() returns the array shape which is always valid for a 2D array.
-    let w = unsafe { frame.dims()[1] } as u32;
+    let w = frame.dims()[1] as u32;
     // SAFETY: frame is a valid, C-contiguous PyArray2<u8>. We have exclusive access
     // since this is the only mutable reference and Python GIL is held.
     let slice = unsafe { frame.as_slice_mut() }
@@ -425,7 +433,7 @@ impl PyFrameEncoder {
         let quality = self.inner.quality;
         let wavelet_type = self.inner.wavelet_type;
 
-        let result = py.allow_threads(move || {
+        let result = py.detach(move || {
             // SAFETY: Pointer from C-contiguous NumPy array, kept alive by Python GC.
             let data = unsafe { send.as_slice() };
             let enc = FrameEncoder::with_wavelet(quality, wavelet_type);
@@ -475,10 +483,8 @@ impl PyFrameDecoder {
         // Clone the chunk so we can move it into the GIL-released closure.
         let chunk_clone = chunk.inner.clone();
 
-        let result = py.allow_threads(move || {
-            let dec = FrameDecoder::new();
-            dec.decode(&chunk_clone)
-        });
+        let dec = self.inner;
+        let result = py.detach(move || dec.decode(&chunk_clone));
 
         let rgb = result.map_err(codec_err_to_py)?;
         Ok(rgb.into_pyarray(py))
@@ -488,6 +494,13 @@ impl PyFrameDecoder {
 // ═══════════════════════════════════════════════════════════════
 // Color Conversion (NumPy Zero-Copy + GIL Release)
 // ═══════════════════════════════════════════════════════════════
+
+/// The (Y, Co, Cg) planes, each a 1-D int16 NumPy array
+type PlanarI16<'py> = (
+    Bound<'py, PyArray1<i16>>,
+    Bound<'py, PyArray1<i16>>,
+    Bound<'py, PyArray1<i16>>,
+);
 
 /// Convert interleaved RGB bytes to planar YCoCg-R channels.
 ///
@@ -500,11 +513,7 @@ impl PyFrameDecoder {
 fn rgb_to_ycocg_r_numpy<'py>(
     py: Python<'py>,
     rgb_bytes: PyReadonlyArray1<'py, u8>,
-) -> PyResult<(
-    Bound<'py, PyArray1<i16>>,
-    Bound<'py, PyArray1<i16>>,
-    Bound<'py, PyArray1<i16>>,
-)> {
+) -> PyResult<PlanarI16<'py>> {
     let arr = rgb_bytes.as_array();
     let slice = arr
         .as_slice()
@@ -517,7 +526,7 @@ fn rgb_to_ycocg_r_numpy<'py>(
     let n_pixels = slice.len() / 3;
     let send = SendPtr::new(slice.as_ptr(), slice.len());
 
-    let (y, co, cg) = py.allow_threads(move || {
+    let (y, co, cg) = py.detach(move || {
         // SAFETY: Pointer from C-contiguous NumPy array, kept alive by Python GC.
         let data = unsafe { send.as_slice() };
         let mut y_out = vec![0i16; n_pixels];
@@ -571,7 +580,7 @@ fn ycocg_r_to_rgb_numpy<'py>(
     let co_send = SendPtrI16::new(co_slice.as_ptr(), co_slice.len());
     let cg_send = SendPtrI16::new(cg_slice.as_ptr(), cg_slice.len());
 
-    let rgb = py.allow_threads(move || {
+    let rgb = py.detach(move || {
         // SAFETY: Pointers from C-contiguous NumPy i16 arrays, kept alive by Python GC.
         let y_data = unsafe { y_send.as_slice() };
         let co_data = unsafe { co_send.as_slice() };
@@ -588,6 +597,13 @@ fn ycocg_r_to_rgb_numpy<'py>(
 // ═══════════════════════════════════════════════════════════════
 // Python Module
 // ═══════════════════════════════════════════════════════════════
+
+// CPython allocates every object (and the pyclass contents inside it) on a 16-byte boundary; a pyclass
+// whose contents need a larger alignment is undefined behaviour (debug builds abort with a misaligned
+// pointer dereference, release builds run silently on a misaligned address). Hold such data in a Box.
+const _: () = assert!(core::mem::align_of::<PyEncodedChunk>() <= 16);
+const _: () = assert!(core::mem::align_of::<PyFrameEncoder>() <= 16);
+const _: () = assert!(core::mem::align_of::<PyFrameDecoder>() <= 16);
 
 /// ALICE Codec - Hyper-Fast 3D Wavelet Video/Audio Codec
 #[pymodule]

@@ -38,8 +38,8 @@ cache = ["dep:alice-cache", "std"]  # ALICE-Cache decoded frame caching
 libm = "0.2"
 alice-det-math = { git = "https://github.com/ext-sakamoro/ALICE-DetMath", branch = "main", version = "0.6", default-features = false }
 clap = { version = "4.5", features = ["derive"], optional = true }
-pyo3 = { version = "0.23", features = ["extension-module"], optional = true }
-numpy = { version = "0.23", optional = true }
+pyo3 = { version = "0.30", features = ["extension-module"], optional = true }
+numpy = { version = "0.30", optional = true }
 alice-ml = { git = "https://github.com/ext-sakamoro/ALICE-ML", branch = "main", version = "0.4", optional = true, default-features = false, features = ["std"] }
 alice-db = { git = "https://github.com/ext-sakamoro/ALICE-DB", branch = "main", version = "0.7", optional = true, default-features = false, features = ["fs"] }
 alice-crypto = { git = "https://github.com/ext-sakamoro/ALICE-Crypto", branch = "main", version = "0.7", optional = true, default-features = false, features = ["std"] }
