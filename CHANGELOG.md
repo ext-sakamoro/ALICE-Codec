@@ -5,6 +5,7 @@ All notable changes to ALICE-Codec will be documented in this file.
 ## [Unreleased]
 
 ### Changed
+- CI: 公開文の検査 (`scripts/public_text.sh` / `.github/workflows/public-text.yml` / `scripts/test_public_text.py`) を ALICE-Audit の版にそろえ、検査器の pin を ALICE-Law a5824065 に上げた 枝の最初の push はその push が新しく公開する commit だけを読む
 - `pyo3` / `numpy` を 0.23 から 0.30 に上げた (Python 3.9〜3.15、0.23 は 3.13 まで) binding は `py.allow_threads` を `py.detach` に (名前の変更だけ)、安全になった `frame.dims()` の `unsafe` を外した これで dispatch 専用の package integrity (`cargo check --all-features`) も runner の Python 3.14 で build できる
 - `FrameDecoder.decode` は呼ぶたびに decoder を作り直さず、保持している decoder を使う (decoder は状態を持たないので結果は同じ)
 - CI: `python` job (runner の python3 で `python` feature の clippy と、拡張を debug で build して import する試験、numpy は venv) これまで `python` feature は CI で build されていなかった
